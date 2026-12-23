@@ -2769,9 +2769,13 @@ class MainWindow(QMainWindow):
         transcript across such a rebuild through session resumption, and one
         path that is known to work is better than two that look alike."""
         self._refresh_identity_rows()
-        self._log.append_log("SYS: Gemini Live settings saved — reconnecting.")
-        if self.on_audio_device_change:
-            self.on_audio_device_change()
+        from memory.config_manager import gemini_request_allowed
+        self._ready = True
+        self._log.append_log("SYS: Gemini settings saved — reconnecting."
+                             if gemini_request_allowed() else
+                             "SYS: Gemini settings saved, but connection is paused until billing-disabled confirmation is checked.")
+        if self.on_voice_change:
+            self.on_voice_change()
 
     # ── Memory panel ─────────────────────────────────────────────────────────
 

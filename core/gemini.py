@@ -361,6 +361,9 @@ def note_live_failure(model: str, err: str) -> bool:
         print(f"[Gemini] Live model {model} is unavailable to this key — "
               f"setting it aside.")
         return True
+    if is_unavailable_error(err):
+        _cool(model, _UNAVAILABLE_SECONDS)
+        return True
     return False
 
 

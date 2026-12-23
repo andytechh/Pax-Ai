@@ -33,6 +33,31 @@ def main() -> None:
                 if importlib.util.find_spec(module) is None:
                     print("PAX package smoke test failed; missing module: " + module)
                     raise SystemExit(3)
+            # Exercise the actual packaged setup panel in an isolated data dir.
+            # Import checks alone did not catch the missing QCheckBox import.
+            try:
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmp:
+                    os.environ["PAX_DATA_DIR"] = tmp
+                    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+                    from PyQt6.QtWidgets import QApplication
+                    from gui.overlays import SetupOverlay
+                    from gui.providers_panel import ProvidersOverlay
+                    from memory.config_manager import gemini_request_allowed
+                    app = QApplication([])
+                    first = SetupOverlay()
+                    settings = ProvidersOverlay()
+                    settings._key.setText("synthetic-smoke-test-key")
+                    settings._confirm.setChecked(True)
+                    settings._apply()
+                    if not gemini_request_allowed("synthetic-smoke-test-key"):
+                        raise RuntimeError("Packaged Gemini settings did not persist.")
+                    first.close()
+                    settings.close()
+                    app.quit()
+            except Exception:
+                traceback.print_exc()
+                raise SystemExit(4)
             print("PAX packaged resource and dependency smoke test passed.")
             raise SystemExit(0)
         local = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))

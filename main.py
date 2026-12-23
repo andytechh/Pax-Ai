@@ -51,6 +51,7 @@ import json
 import sys
 import traceback
 from contextlib import asynccontextmanager
+from core.live_connection import connect_session, error_detail
 from datetime import datetime
 from pathlib import Path
 
@@ -2580,7 +2581,7 @@ class JarvisLive:
             api_key=key,
             http_options={"api_version": "v1beta"},
         )
-        async with client.aio.live.connect(model=live_model, config=config) as session:
+        async with connect_session(client, live_model, config) as session:
             yield session
 
     async def run(self):
@@ -2620,6 +2621,8 @@ class JarvisLive:
             self._dashboard = None
 
         while True:
+            _resumed_with = self._resume_handle is not None
+            live_model = _gemini.live_model()
             try:
                 self._ensure_executor()
                 print("[PAX] Connecting...")
@@ -2641,19 +2644,23 @@ class JarvisLive:
                 # below behaves any differently.
                 self._engine_caps = self._resolve_engine_caps()
                 if not _gemini_usable():
-                    # Nothing can hold the conversation: Gemini has no key (or the
-                    # user chose not to use it) and no local engine is set up.
-                    # Connecting anyway failed with a bare KeyError every few
-                    # seconds and told nobody anything.
-                    if not getattr(self, "_no_engine_said", False):
-                        self._no_engine_said = True
-                        self.ui.write_log(
-                            "SYS: Gemini Live is not connected. Open ⚙ → ENGINE & PROVIDERS, "
-                            "enter your Gemini API key and confirm project billing is disabled.")
+                    # Distinguish missing keys from an unchecked billing box.
+                    reason = ("Gemini API key is missing." if not _get_api_key()
+                              else "Free-tier confirmation is unchecked. PAX has not contacted Gemini.")
+                    if reason != getattr(self, "_blocked_reason", ""):
+                        self.ui.write_log(f"SYS: {reason} Open Engine & Providers.")
+                        self._blocked_reason = reason
                     self.ui.set_state("SLEEPING")
-                    await asyncio.sleep(5)
+                    try:
+                        await asyncio.wait_for(self._reconnect_event.wait(), timeout=5)
+                    except asyncio.TimeoutError:
+                        continue
+                    self._reconnect_event.clear()
+                    # Re-evaluate / announce the actual setting after every save.
+                    self._blocked_reason = ""
                     continue
-                self._no_engine_said = False
+                self._blocked_reason = ""
+                self.ui.write_log(f"SYS: Connecting to {live_model.split('/')[-1]}...")
                 config = self._build_config()
 
                 # Reconnect with a fresh Gemini Live client on v1beta.
@@ -2691,6 +2698,7 @@ class JarvisLive:
                     self._interrupted          = False
 
                     print("[PAX] Connected.")
+                    self.ui.write_log("SYS: Gemini Live connection established.")
                     if _resumed_with:
                         # Say it plainly: the difference between "it reconnected"
                         # and "it reconnected and still knows what we were doing"
@@ -2784,7 +2792,7 @@ class JarvisLive:
                         self._briefing_sent = True
                         tg.create_task(self._send_startup_briefing())
 
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, asyncio.CancelledError):
                 raise
             except SystemExit:
                 raise
@@ -2823,9 +2831,26 @@ class JarvisLive:
                     self._conn_backoff = 0
                     continue
 
-                err_str = str(e)
-                print(f"[PAX] Error ({type(e).__name__}): {e}")
-                traceback.print_exc()
+                err_str = error_detail(e, _get_api_key())
+                print(f"[PAX] Gemini Live error: {err_str}")
+                self.ui.write_log(f"ERR: {err_str}")
+
+                # Turn-taking / media / thinking knobs rejected by the server
+                # (preview API drift) — drop them first, because they are the
+                # newest fields and the cheapest to lose. Proactive audio is
+                # tried again on the next pass if the error persists.
+                if self.session is None and self._tuned_live and (
+                    "INVALID_ARGUMENT" in err_str
+                    or "Unknown name" in err_str
+                    or "unexpected keyword" in err_str
+                    or "realtime_input" in err_str.lower()
+                    or "media_resolution" in err_str.lower()
+                    or "thinking" in err_str.lower()
+                    or "1007" in err_str or "1008" in err_str
+                ):
+                    self._tuned_live = False
+                    print("[PAX] Live tuning rejected — reconnecting without it.")
+                    continue
 
                 # Out of quota, or this model is not available to this key —
                 # step down the ladder and reconnect straight away. This is the
@@ -2842,23 +2867,6 @@ class JarvisLive:
                     self._conn_backoff = 0 if nxt != live_model else 15
                     if nxt == live_model:
                         await asyncio.sleep(self._conn_backoff)
-                    continue
-
-                # Turn-taking / media / thinking knobs rejected by the server
-                # (preview API drift) — drop them first, because they are the
-                # newest fields and the cheapest to lose. Proactive audio is
-                # tried again on the next pass if the error persists.
-                if self._tuned_live and (
-                    "INVALID_ARGUMENT" in err_str
-                    or "Unknown name" in err_str
-                    or "unexpected keyword" in err_str
-                    or "realtime_input" in err_str.lower()
-                    or "media_resolution" in err_str.lower()
-                    or "thinking" in err_str.lower()
-                    or "1007" in err_str or "1008" in err_str
-                ):
-                    self._tuned_live = False
-                    print("[PAX] Live tuning rejected — reconnecting without it.")
                     continue
 
                 # Invalid API key — stop hammering the API, prompt re-configuration
@@ -2886,7 +2894,6 @@ class JarvisLive:
                     )
                 else:
                     self._conn_backoff = 3
-                    self.ui.write_log(f"ERR: Gemini Live: {type(e).__name__}. Check your key, Google AI Studio access, or network.")
             finally:
                 self.session = None
                 # Only save if there was a real conversation (≥3 turns)

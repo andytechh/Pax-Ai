@@ -39,7 +39,7 @@ class ProvidersOverlay(_HudOverlay):
         self._confirm.setStyleSheet(f"color: {C.TEXT};")
         self._key.textChanged.connect(lambda _: self._confirm.setChecked(False))
         layout.addWidget(self._confirm)
-        self._status = QLabel("Save to reconnect. PAX never enables billing.")
+        self._status = QLabel("Save to reconnect. If billing confirmation is unchecked, the connection stays paused.")
         self._status.setWordWrap(True)
         self._status.setStyleSheet(f"color: {C.TEXT_DIM};")
         layout.addWidget(self._status)
