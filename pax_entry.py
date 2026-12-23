@@ -46,9 +46,14 @@ def main() -> None:
                     from memory.config_manager import gemini_request_allowed
                     app = QApplication([])
                     first = SetupOverlay()
+                    from memory.config_manager import save_free_tier_gemini_key
+                    first.done.connect(lambda key, os_name: save_free_tier_gemini_key(key, os_system=os_name))
+                    first._key_input.setText("synthetic-first-run-key")
+                    first._submit()
+                    if not gemini_request_allowed("synthetic-first-run-key"):
+                        raise RuntimeError("First-run free-tier key setup did not persist.")
                     settings = ProvidersOverlay()
                     settings._key.setText("synthetic-smoke-test-key")
-                    settings._confirm.setChecked(True)
                     settings._apply()
                     if not gemini_request_allowed("synthetic-smoke-test-key"):
                         raise RuntimeError("Packaged Gemini settings did not persist.")

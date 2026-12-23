@@ -2773,7 +2773,7 @@ class MainWindow(QMainWindow):
         self._ready = True
         self._log.append_log("SYS: Gemini settings saved — reconnecting."
                              if gemini_request_allowed() else
-                             "SYS: Gemini settings saved, but connection is paused until billing-disabled confirmation is checked.")
+                             "SYS: Gemini key was not saved as a free-tier key. Open Engine & Providers and save it again.")
         if self.on_voice_change:
             self.on_voice_change()
 
@@ -2933,10 +2933,10 @@ class MainWindow(QMainWindow):
         ov.show()
         self._overlay = ov
 
-    def _on_setup_done(self, key: str, os_name: str, confirmed: bool):
-        from memory.config_manager import save_gemini_setup
+    def _on_setup_done(self, key: str, os_name: str):
+        from memory.config_manager import save_free_tier_gemini_key
         from core import gemini
-        save_gemini_setup(key, confirmed, os_system=os_name)
+        save_free_tier_gemini_key(key, os_system=os_name)
         gemini.api_key(refresh=True)
         self._ready = True
         if self._overlay:

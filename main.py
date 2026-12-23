@@ -2576,7 +2576,7 @@ class JarvisLive:
         from memory.config_manager import gemini_request_allowed
         key = _get_api_key()
         if not key or not gemini_request_allowed(key):
-            raise RuntimeError("Gemini Live requires a saved key and free-tier confirmation.")
+            raise RuntimeError("Gemini Live requires a saved free-tier key.")
         client = genai.Client(
             api_key=key,
             http_options={"api_version": "v1beta"},
@@ -2644,9 +2644,9 @@ class JarvisLive:
                 # below behaves any differently.
                 self._engine_caps = self._resolve_engine_caps()
                 if not _gemini_usable():
-                    # Distinguish missing keys from an unchecked billing box.
+                    # Distinguish missing keys from legacy unsaved free-tier settings.
                     reason = ("Gemini API key is missing." if not _get_api_key()
-                              else "Free-tier confirmation is unchecked. PAX has not contacted Gemini.")
+                              else "Save your existing key as a free-tier key to connect. PAX has not contacted Gemini.")
                     if reason != getattr(self, "_blocked_reason", ""):
                         self.ui.write_log(f"SYS: {reason} Open Engine & Providers.")
                         self._blocked_reason = reason

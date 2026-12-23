@@ -543,6 +543,16 @@ def save_gemini_setup(key: str, confirmed: bool, os_system: str = None) -> None:
     _write_config(data)
 
 
+def save_free_tier_gemini_key(key: str, os_system: str = None) -> None:
+    """The free-tier key form's Save action is the owner attestation.
+
+    There is no separate checkbox. The form clearly accepts only a key from
+    an unbilled project; it does not query or turn on Google billing.
+    Other key-writing paths still clear the attestation on a key change.
+    """
+    save_gemini_setup(key, True, os_system=os_system)
+
+
 def get_provider_config(provider_id: str) -> dict:
     """Stored settings for one provider — address, model, key, limits."""
     creds = get_providers().get("creds")

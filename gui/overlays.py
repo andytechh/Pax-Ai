@@ -44,7 +44,7 @@ from gui.style import hud_font
 
 
 class SetupOverlay(QWidget):
-    done = pyqtSignal(str, str, bool)
+    done = pyqtSignal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -83,7 +83,7 @@ class SetupOverlay(QWidget):
         sep.setStyleSheet(f"color: {C.BORDER};"); layout.addWidget(sep)
         layout.addSpacing(4)
 
-        layout.addWidget(_lbl("GEMINI API KEY", 8, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("FREE-TIER GEMINI API KEY", 8, color=C.TEXT_DIM,
                                align=Qt.AlignmentFlag.AlignLeft))
         self._key_input = QLineEdit()
         self._key_input.setEchoMode(QLineEdit.EchoMode.Password)
@@ -98,10 +98,9 @@ class SetupOverlay(QWidget):
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
         layout.addWidget(self._key_input)
-        self._free_confirm = QCheckBox("Billing is disabled for this Gemini API key's project.")
-        self._free_confirm.setStyleSheet(f"color: {C.TEXT};")
-        self._key_input.textChanged.connect(lambda _: self._free_confirm.setChecked(False))
-        layout.addWidget(self._free_confirm)
+        free_note = _lbl("Use a Google AI Studio Free tier key from a project with billing disabled.", 8, color=C.TEXT_DIM)
+        free_note.setWordWrap(True)
+        layout.addWidget(free_note)
         layout.addSpacing(12)
 
         sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
@@ -128,7 +127,7 @@ class SetupOverlay(QWidget):
         self._sel(detected)
         layout.addSpacing(12)
 
-        init_btn = QPushButton("▸  INITIALISE SYSTEMS")
+        init_btn = QPushButton("▸  SAVE FREE-TIER KEY & CONNECT")
         init_btn.setFont(hud_font(10, QFont.Weight.Bold))
         init_btn.setFixedHeight(36)
         init_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -173,7 +172,7 @@ class SetupOverlay(QWidget):
                 f" QLineEdit {{ border: 1px solid {C.RED}; }}"
             )
             return
-        self.done.emit(key, self._sel_os, self._free_confirm.isChecked())
+        self.done.emit(key, self._sel_os)
 
 
 class HueWheel(QWidget):

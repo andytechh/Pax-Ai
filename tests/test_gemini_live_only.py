@@ -36,6 +36,28 @@ class GeminiOnlyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cm.save_gemini_setup("", True)
 
+    def test_free_tier_key_save_single_action(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "api_keys.json"
+            with patch.object(cm, "CONFIG_FILE", cfg), patch.object(cm, "CONFIG_DIR", Path(d)):
+                cm.save_gemini_setup("old", False)
+                self.assertFalse(cm.gemini_request_allowed("old"))
+                cm.save_free_tier_gemini_key("old")
+                self.assertTrue(cm.gemini_request_allowed("old"))
+                cm.save_free_tier_gemini_key("new", "windows")
+                self.assertTrue(cm.gemini_request_allowed("new"))
+                self.assertFalse(cm.gemini_request_allowed("old"))
+                cm.save_api_keys("different")
+                self.assertFalse(cm.gemini_request_allowed("different"))
+
+    def test_no_separate_checkbox_in_gemini_forms(self):
+        panel = (ROOT / "gui/providers_panel.py").read_text()
+        self.assertNotIn("QCheckBox", panel)
+        self.assertIn("save_free_tier_gemini_key(self._key.text())", panel)
+        setup = (ROOT / "gui/overlays.py").read_text().split("class HueWheel")[0]
+        self.assertNotIn("self._free_confirm", setup)
+        self.assertIn("self.done.emit(key, self._sel_os)", setup)
+
     def test_gemini_key_file_shared_with_installer_config(self):
         self.assertEqual(gemini._KEY_FILE, cm.CONFIG_FILE)
 
