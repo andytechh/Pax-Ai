@@ -2769,7 +2769,7 @@ class MainWindow(QMainWindow):
         transcript across such a rebuild through session resumption, and one
         path that is known to work is better than two that look alike."""
         self._refresh_identity_rows()
-        self._log.append_log("SYS: Engine settings saved — reconnecting.")
+        self._log.append_log("SYS: Gemini Live settings saved — reconnecting.")
         if self.on_audio_device_change:
             self.on_audio_device_change()
 
@@ -2914,10 +2914,7 @@ class MainWindow(QMainWindow):
         d = _read_full_config()
         if not d.get("os_system"):
             return False
-        providers = d.get("providers") if isinstance(d.get("providers"), dict) else {}
-        # A Gemini key, or a choice to run without one: a local engine needs no key.
-        return bool(d.get("gemini_api_key") or d.get("local_only")
-                    or str(providers.get("mode") or "").lower() == "pipeline")
+        return bool(str(d.get("gemini_api_key") or "").strip())
 
     def _show_setup(self):
         ov = SetupOverlay(self.centralWidget())
@@ -2932,29 +2929,17 @@ class MainWindow(QMainWindow):
         ov.show()
         self._overlay = ov
 
-    def _on_setup_done(self, key: str, os_name: str):
-        # Merged into the settings, never written over them. This used to replace
-        # the whole file with these two keys, so re-entering a key after an
-        # "API key invalid" error erased every other setting — the wake word, the
-        # local engine, plugin credentials, the assistant's name.
-        from memory.config_manager import update_config
-        fields = {"os_system": os_name, "local_only": not key}
-        if key:
-            fields["gemini_api_key"] = key
-        update_config(**fields)
-        try:
-            from core import gemini as _gemini
-            _gemini.api_key(refresh=True)
-        except Exception:
-            pass
-        if not key:
-            QTimer.singleShot(400, self._open_providers)
+    def _on_setup_done(self, key: str, os_name: str, confirmed: bool):
+        from memory.config_manager import save_gemini_setup
+        from core import gemini
+        save_gemini_setup(key, confirmed, os_system=os_name)
+        gemini.api_key(refresh=True)
         self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
-        self._apply_state("LISTENING")
+        self._apply_state("THINKING")
         self._assistant_name = _read_full_config().get("assistant_name", "PAX") or "PAX"
-        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
+        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. Connecting to Gemini Live.")
 
 

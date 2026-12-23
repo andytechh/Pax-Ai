@@ -102,16 +102,17 @@ class GeminiRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'billing-disabled'):
                 gemini.client(key='synthetic')
 
-    def test_background_job_uses_only_approved_provider_when_gemini_unconfirmed(self):
+    def test_background_job_never_uses_legacy_provider(self):
         rung = gemini.PROVIDER_PREFIX + ROUTER
         with patch.object(gemini, 'api_key', return_value='synthetic'), \
              patch.object(cm, 'gemini_request_allowed', return_value=False), \
              patch.object(gemini, '_provider_rungs', return_value=(rung,)), \
              patch.object(brain, '_ask_gemini') as unsafe, \
-             patch.object(brain, '_ask_provider', return_value={'text':'done','calls':[]}) as safe:
-            self.assertEqual(brain.ask('system', [], None)['text'], 'done')
+             patch.object(brain, '_ask_provider') as other:
+            with self.assertRaises(brain.NoModel):
+                brain.ask('system', [], None)
             unsafe.assert_not_called()
-            safe.assert_called_once_with(rung, 'system', [], None)
+            other.assert_not_called()
 
     def test_background_job_fails_closed_if_no_approved_provider(self):
         with patch.object(gemini, 'api_key', return_value='synthetic'), \

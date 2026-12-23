@@ -73,12 +73,8 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-if getattr(sys, "frozen", False):
-    _BASE = Path(sys.executable).parent
-else:
-    _BASE = Path(__file__).resolve().parent.parent
-
-_KEY_FILE = _BASE / "config" / "api_keys.json"
+# Always use the same writable data directory as the installer and GUI.
+from memory.config_manager import CONFIG_FILE as _KEY_FILE
 
 # Ladders, tried left to right. Change a model HERE and the whole app follows.
 FAST = "fast"      # short classification, extraction, one-line decisions
@@ -198,13 +194,14 @@ _LADDERS = {
 # survivable — the connect loop drops the tuning and proactive-audio fields and
 # reconnects when the server rejects them.
 LIVE_MODELS = (
+    "models/gemini-4-live",
+    "models/gemini-3.8-live",
     "models/gemini-3.1-flash-live-preview",
-    "models/gemini-2.5-flash-native-audio-preview-12-2025",
 )
 
 # The Live model to use for one-shot calls. main.py owns the real one; this is
 # only the fallback for when this module is imported without it (tests).
-_LIVE_FALLBACK = "models/gemini-3.1-flash-live-preview"
+_LIVE_FALLBACK = LIVE_MODELS[0]
 
 # How many one-shot Live sessions may exist at once.
 #
@@ -312,7 +309,7 @@ def is_key_error(err: str) -> bool:
 
 
 def is_quota_error(err: str) -> bool:
-    return "429" in err or "RESOURCE_EXHAUSTED" in err
+    return "429" in err or "resource_exhausted" in err.lower() or "quota" in err.lower()
 
 
 def is_unavailable_error(err: str) -> bool:
@@ -352,6 +349,8 @@ def note_live_failure(model: str, err: str) -> bool:
     dropped network is not the model's fault, and stepping down the ladder for
     those would work through every model and reach the same wall four times.
     """
+    if is_key_error(err):
+        return False
     if is_quota_error(err):
         _cool(model, _COOLDOWN_SECONDS)
         print(f"[Gemini] Live model {model} is out of quota — "
@@ -379,11 +378,9 @@ def api_key(refresh: bool = False) -> str:
     """The Gemini key from config/api_keys.json. Cached; never raises."""
     global _cached_key
     with _key_lock:
-        if _cached_key is not None and not refresh:
-            return _cached_key
         try:
             data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
-            new_key = str(data.get("gemini_api_key") or "")
+            new_key = str(data.get("gemini_api_key") or "").strip()
         except Exception:
             new_key = ""
         if _cached_key is not None and new_key != _cached_key:
@@ -644,38 +641,8 @@ def _provider_settings() -> tuple[str, bool]:
 
 
 def _provider_rungs(tier: str) -> tuple[str, ...]:
-    """Configured free-only hosted providers, in fallback order.
-
-    The owner's preferred sidecar goes first, followed by the other configured
-    allowlisted service. Unconfigured or non-allowlisted services are never
-    attempted in free-only mode. SEARCH remains Gemini REST-only because its
-    grounding metadata is part of the result contract.
-    """
-    if tier == SEARCH:
-        return ()
-    pid, _ = _provider_settings()
-    try:
-        from memory.config_manager import (free_only_ai_enabled,
-                                           get_provider_config)
-        if free_only_ai_enabled():
-            from core.free_ai_policy import FREE_PROVIDER_IDS, require_provider_config
-            ordered = ([pid] if pid in FREE_PROVIDER_IDS else [])
-            ordered.extend(p for p in FREE_PROVIDER_IDS if p not in ordered)
-            out = []
-            for candidate in ordered:
-                cfg = get_provider_config(candidate)
-                if not cfg.get("api_key"):
-                    continue
-                try:
-                    require_provider_config(candidate, cfg)
-                except RuntimeError:
-                    continue
-                out.append(PROVIDER_PREFIX + candidate)
-            return tuple(out)
-    except Exception as e:
-        print(f"[PAX AI] Free provider discovery failed closed: {e}")
-        return ()
-    return (PROVIDER_PREFIX + pid,) if pid else ()
+    """The installed app uses the Gemini API exclusively."""
+    return ()
 
 
 def _provider_first() -> bool:
@@ -775,50 +742,14 @@ def call(contents, tier: str = FAST, config=None,
     if ladder is None:
         ladder = (tier,) + tuple(m for m in _LADDERS[SMART] if m != tier)
 
-    # A configured provider joins the ladder — behind Gemini by default, in
-    # front of it when the user has asked for that. One config read; on an
-    # install with no provider this is an empty tuple and nothing changes.
-    rungs = _provider_rungs(tier)
-    if rungs:
-        from memory.config_manager import free_only_ai_enabled
-        if free_only_ai_enabled():
-            # Free-only providers are the preferred cloud path. Gemini is only
-            # behind them when its project has been explicitly confirmed free.
-            ladder = rungs + tuple(ladder)
-        else:
-            ladder = (rungs + tuple(ladder)) if _provider_first() \
-                else (tuple(ladder) + rungs)
-
-    # A service the caller chose for THIS job — dev_agent's coding model — goes
-    # in front of everything, because somebody picked it on purpose. The rest
-    # of the ladder stays behind it, so a service that is down still ends in an
-    # answer rather than in nothing.
-    if provider:
-        chosen = PROVIDER_PREFIX + provider
-        rungs = (chosen,) + tuple(r for r in rungs if r != chosen)
-        ladder = (chosen,) + tuple(m for m in ladder if m != chosen)
-
-    # Gemini's API does not expose a reliable per-request "free tier"
-    # switch. A project with billing enabled can incur charges even when the
-    # same model is free on another project. In free-only mode, use Gemini only
-    # after the owner explicitly confirms billing is disabled on this project.
+    # The only accepted credential is the saved Gemini key. Even legacy
+    # explicit provider/model arguments cannot route to another service.
+    ladder = tuple(m for m in ladder if not m.startswith(PROVIDER_PREFIX))
     from memory.config_manager import gemini_request_allowed
-    gemini_allowed = gemini_request_allowed(key or api_key())
-    if not gemini_allowed:
-        ladder = tuple(m for m in ladder if m.startswith(PROVIDER_PREFIX))
-        if not ladder:
-            print("[PAX AI] Gemini blocked: free-tier project not confirmed; no approved free provider configured.")
-            return None
-
     resolved_key = key or api_key()
-    if not resolved_key:
-        # A provider does not need a Gemini key. Before this, a missing key
-        # meant every one-shot call in the app failed — which is exactly the
-        # situation somebody configuring another provider is trying to leave.
-        if not rungs:
-            print("[Gemini] no Gemini API key is configured")
-            return None
-        ladder = rungs
+    if not resolved_key or not gemini_request_allowed(resolved_key):
+        print("[PAX AI] Gemini blocked: provide a key and confirm billing is disabled.")
+        return None
 
     # A recording can only be read by the REST models. Dropping the two rungs
     # that cannot take one is not a fallback — it is declining to make a request
@@ -844,8 +775,6 @@ def call(contents, tier: str = FAST, config=None,
                 if reply is not None:
                     return reply
                 raise RuntimeError("the Live turn came back empty")
-            if model.startswith(PROVIDER_PREFIX):
-                return _provider_call(model, contents, config, timeout_ms)
             if cl is None:
                 cl = client(timeout_ms=timeout_ms, key=resolved_key)
             kwargs = {"model": model, "contents": contents}

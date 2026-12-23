@@ -44,7 +44,7 @@ from gui.style import hud_font
 
 
 class SetupOverlay(QWidget):
-    done = pyqtSignal(str, str)
+    done = pyqtSignal(str, str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -98,6 +98,10 @@ class SetupOverlay(QWidget):
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
         layout.addWidget(self._key_input)
+        self._free_confirm = QCheckBox("Billing is disabled for this Gemini API key's project.")
+        self._free_confirm.setStyleSheet(f"color: {C.TEXT};")
+        self._key_input.textChanged.connect(lambda _: self._free_confirm.setChecked(False))
+        layout.addWidget(self._free_confirm)
         layout.addSpacing(12)
 
         sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
@@ -140,22 +144,6 @@ class SetupOverlay(QWidget):
         init_btn.clicked.connect(self._submit)
         layout.addWidget(init_btn)
 
-        # Gemini is not required. Somebody running a model on their own machine,
-        # or out of free quota, has to be able to start without a key.
-        local_btn = QPushButton("NO KEY — USE A LOCAL MODEL")
-        local_btn.setFont(hud_font(9, QFont.Weight.Bold))
-        local_btn.setFixedHeight(30)
-        local_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        local_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent; color: {C.TEXT_DIM};
-                border: 1px solid {C.BORDER}; border-radius: 3px;
-            }}
-            QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}
-        """)
-        local_btn.clicked.connect(lambda: self.done.emit("", self._sel_os))
-        layout.addWidget(local_btn)
-
     def _sel(self, key: str):
         self._sel_os = key
         pal = {"windows":(C.PRI,"#001a22"),"mac":(C.ACC2,"#1a1400"),"linux":(C.GREEN,"#001a0d")}
@@ -185,7 +173,7 @@ class SetupOverlay(QWidget):
                 f" QLineEdit {{ border: 1px solid {C.RED}; }}"
             )
             return
-        self.done.emit(key, self._sel_os)
+        self.done.emit(key, self._sel_os, self._free_confirm.isChecked())
 
 
 class HueWheel(QWidget):

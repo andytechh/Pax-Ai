@@ -520,23 +520,27 @@ def get_providers() -> dict:
 
 
 def get_provider_mode() -> str:
-    """Which engine holds the conversation.
+    """Gemini Live is the only conversation engine, including legacy configs."""
+    return PROVIDER_MODE_GEMINI
 
-    Existing installs that were left on the experimental provider pipeline are
-    moved back to Gemini Live once. Their provider choices and credentials are
-    retained, and the owner can still explicitly choose MY OWN SETUP again.
-    """
-    providers = get_providers()
-    if not providers.get("gemini_live_default_migrated"):
-        # This is a one-time mode change, not a deletion of pipeline settings.
-        # Keep all STT/LLM/TTS selections and credentials so MY OWN SETUP remains
-        # available if the owner chooses it later.
-        _patch_providers(mode=PROVIDER_MODE_GEMINI,
-                         gemini_live_default_migrated=True)
-        return PROVIDER_MODE_GEMINI
-    mode = str(providers.get("mode", "") or "").strip().lower()
-    return mode if mode in (PROVIDER_MODE_GEMINI, PROVIDER_MODE_PIPELINE) \
-        else PROVIDER_MODE_GEMINI
+
+@_locked
+def save_gemini_setup(key: str, confirmed: bool, os_system: str = None) -> None:
+    """Save the key and its explicit free-tier attestation in one atomic write."""
+    key = str(key or "").strip()
+    if not key:
+        raise ValueError("Gemini API key is required")
+    ensure_config_dir()
+    data = _read_for_write()
+    block = data.get("providers")
+    block = dict(block) if isinstance(block, dict) else {}
+    block.update(mode=PROVIDER_MODE_GEMINI, gemini_live_default_migrated=True,
+                 gemini_free_tier_confirmed=confirmed is True)
+    data.update(gemini_api_key=key, providers=block)
+    data.pop("local_only", None)
+    if os_system is not None:
+        data["os_system"] = os_system
+    _write_config(data)
 
 
 def get_provider_config(provider_id: str) -> dict:
@@ -593,18 +597,8 @@ def get_pipeline() -> dict:
 
 
 def get_sidecar_provider() -> str:
-    """The provider id used for one-shot calls when Gemini cannot answer them,
-    or '' for none.
-
-    Separate from the conversation on purpose: these are different jobs with
-    different failure modes. Gemini's Live quota and its text quota are separate
-    pools, and on the free tier it is the text pool that runs out first — which
-    kills document reading, screen reasoning and code generation while the
-    conversation carries on. Being able to point only those at another model,
-    without changing the voice at all, is the cheapest useful thing this whole
-    folder does.
-    """
-    return str(get_providers().get("sidecar", "") or "").strip()
+    """Alternate AI providers are disabled."""
+    return ""
 
 
 @_locked
@@ -615,12 +609,7 @@ def _patch_providers(**fields) -> None:
 
 
 def save_provider_mode(mode: str) -> None:
-    mode = (mode or "").strip().lower()
-    _patch_providers(
-        mode=mode if mode in (PROVIDER_MODE_GEMINI, PROVIDER_MODE_PIPELINE)
-        else PROVIDER_MODE_GEMINI,
-        gemini_live_default_migrated=True,
-    )
+    _patch_providers(mode=PROVIDER_MODE_GEMINI, gemini_live_default_migrated=True)
 
 
 @_locked
@@ -657,13 +646,7 @@ def save_sidecar_provider(provider_id: str) -> None:
 
 
 def get_coding_provider() -> str:
-    """The service dev_agent writes code with, or '' to use whatever answers
-    background requests.
-
-    Its own setting because coding is the one background job where the model
-    matters most and the request is longest — somebody may well want a strong
-    coding model there and something cheap and fast for reading the screen."""
-    return str(get_providers().get("coding", "") or "").strip()
+    return ""
 
 
 def save_coding_provider(provider_id: str) -> None:
@@ -671,15 +654,7 @@ def save_coding_provider(provider_id: str) -> None:
 
 
 def get_sidecar_first() -> bool:
-    """Whether the side-call provider is tried BEFORE Gemini rather than after.
-
-    Off by default: measured in core/gemini.py, the Gemini rungs answer a short
-    request in well under a second, and a local model on ordinary hardware does
-    not. On means something specific — 'I would rather this stayed on my
-    machine, and I accept it being slower' — so it is a choice someone makes,
-    never a default they inherit.
-    """
-    return bool(get_providers().get("sidecar_first", False))
+    return False
 
 
 def save_sidecar_first(enabled: bool) -> None:
@@ -713,8 +688,7 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
 
     if mode is not None:
         m = str(mode).strip().lower()
-        block["mode"] = m if m in (PROVIDER_MODE_GEMINI,
-                                   PROVIDER_MODE_PIPELINE) else PROVIDER_MODE_GEMINI
+        block["mode"] = PROVIDER_MODE_GEMINI
         block["gemini_live_default_migrated"] = True
     if pipeline is not None:
         current = block.get("pipeline")

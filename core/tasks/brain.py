@@ -144,22 +144,18 @@ def ask(system: str, turns: list, decls: list | None) -> dict:
 
     decls = strip_meta(decls) if decls else None
     rungs: list = []
-    from memory.config_manager import free_only_ai_enabled, gemini_request_allowed
+    from memory.config_manager import gemini_request_allowed
     key = gemini.api_key()
     if key and gemini_request_allowed(key):
         ladder = [m for m in gemini._LADDERS[gemini.SMART]
                   if m != gemini.LIVE and not m.startswith(gemini.PROVIDER_PREFIX)]
         rungs = gemini.usable_rungs(ladder)
-    provider = list(gemini._provider_rungs(gemini.SMART))
-    rungs = (provider + rungs) if (provider and (free_only_ai_enabled() or gemini._provider_first())) else (rungs + provider)
     if not rungs:
-        raise NoModel("no approved AI provider configured; confirm Gemini free-tier billing or select an approved free provider", transient=False)
+        raise NoModel("Gemini API key missing, unconfirmed or unavailable; check Gemini Live settings", transient=False)
 
     errors, transient = [], False
     for model in rungs:
         try:
-            if model.startswith(gemini.PROVIDER_PREFIX):
-                return _ask_provider(model, system, turns, decls)
             return _ask_gemini(model, system, turns, decls)
         except Exception as e:
             msg = str(e)

@@ -125,7 +125,7 @@ PROMPT_PATH     = RESOURCE_DIR / "core" / "prompt.txt"
 #
 # It is reassigned on every connect, so a model that runs out of quota is
 # stepped over and the assistant keeps talking instead of failing to start.
-LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
+LIVE_MODEL          = "models/gemini-4-live"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
@@ -344,19 +344,14 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    from memory.config_manager import get_gemini_key
+    return str(get_gemini_key() or "").strip()
 
 
 def _gemini_usable() -> bool:
-    """A Gemini key is stored, and the user has not chosen to run without Gemini."""
-    try:
-        from memory.config_manager import load_api_keys, gemini_request_allowed
-        cfg = load_api_keys()
-    except Exception:
-        return False
-    key = str(cfg.get("gemini_api_key") or "").strip()
-    return bool(key) and not cfg.get("local_only") and gemini_request_allowed(key)
+    from memory.config_manager import gemini_request_allowed
+    key = _get_api_key()
+    return bool(key) and gemini_request_allowed(key)
 
 
 def _load_system_prompt() -> str:
@@ -687,7 +682,7 @@ class JarvisLive:
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
 
-        self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
+        self._enhanced_live = False  # stable v1beta only
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
 
         _base_dir = Path(__file__).resolve().parent
@@ -1513,16 +1508,7 @@ class JarvisLive:
                 )
             ),
         )
-        if self._enhanced_live:
-            # Proactive audio: PAX stays silent when speech isn't addressed
-            # to it (background chatter, talking to someone else in the room).
-            # (Affective dialog was dropped: gemini-3.1-flash-live does not
-            #  support it, and it never reliably detected tone in practice.
-            #  To restore it on a 2.5 native-audio model, add back:
-            #  cfg["enable_affective_dialog"] = True )
-            if get_proactive_audio_enabled():
-                cfg["proactivity"] = types.ProactivityConfig(proactive_audio=True)
-
+        # Use the stable v1beta Live configuration; omit alpha-only proactivity.
         if self._tuned_live:
             cfg.update(self._tuning_config())
 
@@ -2580,153 +2566,22 @@ class JarvisLive:
 
     # ── main loop ───────────────────────────────────────────────────────────
 
-    # ── Which engine holds the conversation ──────────────────────────────────
-    # Everything in this section is inert on a default install: `_engine_mode()`
-    # reads one key out of the config that is already loaded, gets "gemini", and
-    # returns before the providers package is imported. Delete the folder and
-    # the import below raises ImportError, which is caught and reported as
-    # "providers are not installed" — the assistant then runs exactly as it did
-    # before any of this existed.
-    def _engine_mode(self) -> str:
-        try:
-            from memory.config_manager import get_provider_mode
-            return get_provider_mode()
-        except Exception:
-            return "gemini"
-
+    # Gemini Live is the only conversation engine.
     def _resolve_engine_caps(self):
-        """What the chosen engine can do — or None for Gemini Live.
-
-        Called BEFORE `_build_config()`, because the tool declarations depend on
-        the answer. Building the providers here rather than later is deliberate:
-        the registry caches them by configuration, so the objects made now are
-        the same ones the engine gets a moment later, and a misconfiguration is
-        reported while there is still a Gemini session to fall back to.
-        """
-        if self._engine_mode() != "pipeline":
-            return None
-        try:
-            from memory.config_manager import get_pipeline, get_provider_config
-            from providers import registry
-
-            pipe = get_pipeline()
-            llm_id = str(pipe.get("llm") or "").strip()
-            if not llm_id:
-                raise RuntimeError("no language model is chosen")
-            llm_cfg = get_provider_config(llm_id)
-            from memory.config_manager import free_only_ai_enabled
-            if free_only_ai_enabled():
-                from core.free_ai_policy import (require_provider_config, FREE_PROVIDER_IDS,
-                                                 LOCAL_FREE_STT, LOCAL_FREE_TTS)
-                if llm_id not in FREE_PROVIDER_IDS:
-                    raise RuntimeError("Free-only mode requires an approved free language model.")
-                require_provider_config(llm_id, llm_cfg)
-                for slot, allowed in (("stt", LOCAL_FREE_STT), ("tts", LOCAL_FREE_TTS)):
-                    selected = str(pipe.get(slot) or "").strip()
-                    if selected and selected not in allowed:
-                        raise RuntimeError(
-                            f"Free-only mode permits only local {slot.upper()} providers; "
-                            f"{selected!r} is blocked."
-                        )
-                    if selected:
-                        require_provider_config(selected, get_provider_config(selected))
-            missing = registry.missing_fields(llm_id, llm_cfg)
-            if missing:
-                raise RuntimeError(f"{llm_id} needs: {', '.join(missing)}")
-            llm = registry.build(llm_id, get_provider_config(llm_id))
-
-            # Ask the model whether it can see, once, and remember the answer.
-            #
-            # This decides whether `screen_process` is declared at all, so it
-            # has to be settled BEFORE the config is built. Leaving it to the
-            # panel's TEST button meant that anybody who never pressed it ran a
-            # vision model with its eyes switched off — silently, and for every
-            # session. Measured once per model, in about a second, then read
-            # from the settings for ever after.
-            from memory.config_manager import save_provider_config
-            ensure = getattr(llm, "ensure_vision_known", None)
-            if ensure is not None:
-                try:
-                    seen = ensure(lambda v, _id=llm_id: save_provider_config(_id, v))
-                    self.ui.write_log(
-                        f"SYS: {llm_id} "
-                        + ("can see images." if seen else "is text only."))
-                except Exception as e:
-                    print(f"[PAX] vision check skipped: {e}")
-
-            caps = dict(getattr(llm, "caps", {}) or {})
-            caps["audio_out"] = bool(str(pipe.get("tts") or "").strip())
-            return caps
-        except Exception as e:
-            # A local engine that will not start must never mean no assistant.
-            # Falling back to Live is the whole reason the ladder exists, and
-            # the reason is said out loud rather than left in a console.
-            # Said once per reason, not on every reconnect attempt.
-            note = (f"SYS: local engine unavailable ({e}) — using Gemini Live."
-                    if _gemini_usable() else f"SYS: local engine unavailable ({e}).")
-            if note != getattr(self, "_engine_fail_said", ""):
-                self._engine_fail_said = note
-                self.ui.write_log(note)
-            print(f"[PAX] Pipeline engine unavailable: {e}")
-            return None
+        return None
 
     @asynccontextmanager
     async def _open_session(self, live_model: str, config):
-        """The conversation, from whichever engine is configured.
-
-        Both branches yield an object with the same four methods and the same
-        event shapes, which is the entire contract — see providers/base.py. The
-        Live branch is unchanged from what it has always been, down to the
-        client being rebuilt on every reconnect.
-        """
-        if self._engine_caps is None:
-            from memory.config_manager import gemini_request_allowed
-            key = _get_api_key()
-            if not gemini_request_allowed(key):
-                raise RuntimeError(
-                    "PAX is in free-only AI mode. Gemini Live is blocked until "
-                    "you confirm this Google AI Studio project has billing disabled, "
-                    "or configure the free-model voice pipeline under Engine & Providers."
-                )
-            client = genai.Client(
-                api_key=key,
-                http_options={"api_version":
-                              "v1alpha" if self._enhanced_live else "v1beta"},
-            )
-            async with client.aio.live.connect(model=live_model,
-                                               config=config) as session:
-                yield session
-            return
-
-        from memory.config_manager import get_pipeline, get_provider_config
-        from providers import registry
-        from providers.engine_pipeline import PipelineEngine
-
-        pipe = get_pipeline()
-
-        def part(slot):
-            pid = str(pipe.get(slot) or "").strip()
-            if not pid:
-                return None
-            # `log` so a provider can say what it is doing — downloading a
-            # voice, loading a model — in the activity log rather than only on a
-            # console the user may not be watching.
-            cfg = dict(get_provider_config(pid))
-            cfg["log"] = self.ui.write_log
-            return registry.build(pid, cfg)
-
-        engine = PipelineEngine(part("llm"), part("stt"), part("tts"),
-                                config=config, log=self.ui.write_log)
-        # Without push-to-talk nothing else knows when a sentence ended, so the
-        # engine finds it in the audio. With push-to-talk the key release is the
-        # signal and the detector stays out of the way.
-        engine.auto_turn = not self._ptt_enabled
-        self._engine = engine
-        try:
-            yield engine
-        finally:
-            self._engine = None
-            await engine.close()
+        from memory.config_manager import gemini_request_allowed
+        key = _get_api_key()
+        if not key or not gemini_request_allowed(key):
+            raise RuntimeError("Gemini Live requires a saved key and free-tier confirmation.")
+        client = genai.Client(
+            api_key=key,
+            http_options={"api_version": "v1beta"},
+        )
+        async with client.aio.live.connect(model=live_model, config=config) as session:
+            yield session
 
     async def run(self):
         self._loop = asyncio.get_event_loop()
@@ -2773,6 +2628,7 @@ class JarvisLive:
                 # off a quota limit is skipped; the name is published back to
                 # LIVE_MODEL so plugins follow whatever is actually in use.
                 global LIVE_MODEL
+                _gemini.api_key(refresh=True)
                 LIVE_MODEL = _gemini.live_model()
                 live_model = LIVE_MODEL
                 print(f"[PAX] Live model: {live_model}")
@@ -2784,7 +2640,7 @@ class JarvisLive:
                 # install this returns None in a few microseconds and nothing
                 # below behaves any differently.
                 self._engine_caps = self._resolve_engine_caps()
-                if self._engine_caps is None and not _gemini_usable():
+                if not _gemini_usable():
                     # Nothing can hold the conversation: Gemini has no key (or the
                     # user chose not to use it) and no local engine is set up.
                     # Connecting anyway failed with a bare KeyError every few
@@ -2792,19 +2648,15 @@ class JarvisLive:
                     if not getattr(self, "_no_engine_said", False):
                         self._no_engine_said = True
                         self.ui.write_log(
-                            "SYS: No approved conversation engine yet — open ⚙ → "
-                            "ENGINE & PROVIDERS and configure a free model or confirm Gemini billing is disabled.")
+                            "SYS: Gemini Live is not connected. Open ⚙ → ENGINE & PROVIDERS, "
+                            "enter your Gemini API key and confirm project billing is disabled.")
                     self.ui.set_state("SLEEPING")
                     await asyncio.sleep(5)
                     continue
                 self._no_engine_said = False
                 config = self._build_config()
 
-                # The conversation itself. `_open_session` gives back a Gemini
-                # Live session or a local pipeline wearing the same interface —
-                # the Live branch still builds a fresh client on every reconnect
-                # to avoid stale HTTP state, and still asks for v1alpha when
-                # proactive audio is on.
+                # Reconnect with a fresh Gemini Live client on v1beta.
                 async with (
                     self._open_session(live_model, config) as session,
                     asyncio.TaskGroup() as tg,
@@ -2984,9 +2836,9 @@ class JarvisLive:
                     nxt = _gemini.live_model()
                     self.ui.write_log(
                         f"SYS: Switching to {nxt.split('/')[-1]} — the previous "
-                        f"model is out of quota."
+                        f"model is unavailable or out of quota."
                         if nxt != live_model else
-                        "SYS: Every live model is rate-limited — retrying.")
+                        "SYS: No Gemini Live model is currently available to this key (access or quota). Retrying.")
                     self._conn_backoff = 0 if nxt != live_model else 15
                     if nxt == live_model:
                         await asyncio.sleep(self._conn_backoff)
@@ -3003,33 +2855,20 @@ class JarvisLive:
                     or "realtime_input" in err_str.lower()
                     or "media_resolution" in err_str.lower()
                     or "thinking" in err_str.lower()
+                    or "1007" in err_str or "1008" in err_str
                 ):
                     self._tuned_live = False
                     print("[PAX] Live tuning rejected — reconnecting without it.")
                     continue
 
-                # Proactive audio rejected by the server (preview API drift) —
-                # drop it and reconnect with the plain config.
-                if self._enhanced_live and (
-                    "INVALID_ARGUMENT" in err_str
-                    or "proactiv" in err_str.lower()
-                    or "Unknown name" in err_str
-                    or "unexpected keyword" in err_str
-                ):
-                    self._enhanced_live = False
-                    self.ui.write_log(
-                        "SYS: Proactive audio unavailable — reconnecting without it."
-                    )
-                    continue
-
                 # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
+                if _gemini.is_key_error(err_str):
                     self.ui.write_log("ERR: API key invalid — please re-enter your key.")
                     self.ui.set_state("SLEEPING")
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
-                    print("[PAX] New API key saved — reconnecting...")
+                    print("[PAX] Gemini settings saved — reconnecting...")
                     self._conn_backoff = 3
                     continue
 
@@ -3047,6 +2886,7 @@ class JarvisLive:
                     )
                 else:
                     self._conn_backoff = 3
+                    self.ui.write_log(f"ERR: Gemini Live: {type(e).__name__}. Check your key, Google AI Studio access, or network.")
             finally:
                 self.session = None
                 # Only save if there was a real conversation (≥3 turns)
