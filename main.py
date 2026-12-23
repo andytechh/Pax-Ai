@@ -351,11 +351,12 @@ def _get_api_key() -> str:
 def _gemini_usable() -> bool:
     """A Gemini key is stored, and the user has not chosen to run without Gemini."""
     try:
-        from memory.config_manager import load_api_keys
+        from memory.config_manager import load_api_keys, gemini_request_allowed
         cfg = load_api_keys()
     except Exception:
         return False
-    return bool(str(cfg.get("gemini_api_key") or "").strip()) and not cfg.get("local_only")
+    key = str(cfg.get("gemini_api_key") or "").strip()
+    return bool(key) and not cfg.get("local_only") and gemini_request_allowed(key)
 
 
 def _load_system_prompt() -> str:
@@ -2615,16 +2616,20 @@ class JarvisLive:
             llm_cfg = get_provider_config(llm_id)
             from memory.config_manager import free_only_ai_enabled
             if free_only_ai_enabled():
-                from core.free_ai_policy import require_free_model
-                require_free_model(llm_id, str(llm_cfg.get("model") or ""))
-                for slot, allowed in (("stt", {"stt_whisper"}),
-                                      ("tts", {"tts_piper", "tts_system"})):
+                from core.free_ai_policy import (require_provider_config, FREE_PROVIDER_IDS,
+                                                 LOCAL_FREE_STT, LOCAL_FREE_TTS)
+                if llm_id not in FREE_PROVIDER_IDS:
+                    raise RuntimeError("Free-only mode requires an approved free language model.")
+                require_provider_config(llm_id, llm_cfg)
+                for slot, allowed in (("stt", LOCAL_FREE_STT), ("tts", LOCAL_FREE_TTS)):
                     selected = str(pipe.get(slot) or "").strip()
                     if selected and selected not in allowed:
                         raise RuntimeError(
                             f"Free-only mode permits only local {slot.upper()} providers; "
                             f"{selected!r} is blocked."
                         )
+                    if selected:
+                        require_provider_config(selected, get_provider_config(selected))
             missing = registry.missing_fields(llm_id, llm_cfg)
             if missing:
                 raise RuntimeError(f"{llm_id} needs: {', '.join(missing)}")
@@ -2675,15 +2680,16 @@ class JarvisLive:
         client being rebuilt on every reconnect.
         """
         if self._engine_caps is None:
-            from memory.config_manager import free_only_ai_enabled, gemini_free_tier_confirmed
-            if free_only_ai_enabled() and not gemini_free_tier_confirmed():
+            from memory.config_manager import gemini_request_allowed
+            key = _get_api_key()
+            if not gemini_request_allowed(key):
                 raise RuntimeError(
                     "PAX is in free-only AI mode. Gemini Live is blocked until "
                     "you confirm this Google AI Studio project has billing disabled, "
                     "or configure the free-model voice pipeline under Engine & Providers."
                 )
             client = genai.Client(
-                api_key=_get_api_key(),
+                api_key=key,
                 http_options={"api_version":
                               "v1alpha" if self._enhanced_live else "v1beta"},
             )
@@ -2786,8 +2792,8 @@ class JarvisLive:
                     if not getattr(self, "_no_engine_said", False):
                         self._no_engine_said = True
                         self.ui.write_log(
-                            "SYS: No Gemini key and no local engine set up yet — open ⚙ → "
-                            "ENGINE & PROVIDERS and choose MY OWN SETUP, or add a Gemini key.")
+                            "SYS: No approved conversation engine yet — open ⚙ → "
+                            "ENGINE & PROVIDERS and configure a free model or confirm Gemini billing is disabled.")
                     self.ui.set_state("SLEEPING")
                     await asyncio.sleep(5)
                     continue

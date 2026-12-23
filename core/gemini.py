@@ -398,12 +398,14 @@ def api_key(refresh: bool = False) -> str:
 def client(timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = ""):
     """A configured genai.Client with a deadline on it. Raises if there is no
     key, because a caller that cannot work without one should say so."""
-    from google import genai
-    from google.genai import types as gtypes
-
+    from memory.config_manager import gemini_request_allowed
     key = key or api_key()
     if not key:
         raise RuntimeError("no Gemini API key is configured")
+    if not gemini_request_allowed(key):
+        raise RuntimeError("Gemini blocked: billing-disabled project not confirmed for this key.")
+    from google import genai
+    from google.genai import types as gtypes
     return genai.Client(
         api_key=key,
         http_options=gtypes.HttpOptions(timeout=max(MIN_TIMEOUT_MS, int(timeout_ms))),
@@ -502,6 +504,9 @@ def _carries_recording(contents) -> bool:
 
 
 async def _live_turn(parts: list, system: str, key: str, timeout_s: float) -> str:
+    from memory.config_manager import gemini_request_allowed
+    if not gemini_request_allowed(key):
+        raise RuntimeError("Gemini blocked: billing-disabled project not confirmed for this key.")
     from google import genai
     from google.genai import types as gtypes
 
@@ -653,15 +658,19 @@ def _provider_rungs(tier: str) -> tuple[str, ...]:
         from memory.config_manager import (free_only_ai_enabled,
                                            get_provider_config)
         if free_only_ai_enabled():
-            from core.free_ai_policy import FREE_PROVIDER_IDS, is_free_model
+            from core.free_ai_policy import FREE_PROVIDER_IDS, require_provider_config
             ordered = ([pid] if pid in FREE_PROVIDER_IDS else [])
             ordered.extend(p for p in FREE_PROVIDER_IDS if p not in ordered)
             out = []
             for candidate in ordered:
                 cfg = get_provider_config(candidate)
-                if (cfg.get("api_key") and
-                        is_free_model(candidate, str(cfg.get("model") or ""))):
-                    out.append(PROVIDER_PREFIX + candidate)
+                if not cfg.get("api_key"):
+                    continue
+                try:
+                    require_provider_config(candidate, cfg)
+                except RuntimeError:
+                    continue
+                out.append(PROVIDER_PREFIX + candidate)
             return tuple(out)
     except Exception as e:
         print(f"[PAX AI] Free provider discovery failed closed: {e}")
@@ -793,8 +802,8 @@ def call(contents, tier: str = FAST, config=None,
     # switch. A project with billing enabled can incur charges even when the
     # same model is free on another project. In free-only mode, use Gemini only
     # after the owner explicitly confirms billing is disabled on this project.
-    from memory.config_manager import free_only_ai_enabled, gemini_free_tier_confirmed
-    gemini_allowed = (not free_only_ai_enabled()) or gemini_free_tier_confirmed()
+    from memory.config_manager import gemini_request_allowed
+    gemini_allowed = gemini_request_allowed(key or api_key())
     if not gemini_allowed:
         ladder = tuple(m for m in ladder if m.startswith(PROVIDER_PREFIX))
         if not ladder:

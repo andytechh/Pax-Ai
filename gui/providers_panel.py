@@ -340,11 +340,7 @@ class ProvidersOverlay(_HudOverlay):
         def work():
             items = []
             try:
-                inst = self._registry.build(pid, values)
-                if hasattr(inst, "models"):
-                    items = [(m, m) for m in inst.models(timeout=6.0)]
-                elif hasattr(inst, "voices"):
-                    items = list(inst.voices())
+                items, _ = self._registry.list_options(pid, values, timeout=6.0)
             except Exception:
                 items = []
             finally:
@@ -1115,12 +1111,8 @@ class ProvidersOverlay(_HudOverlay):
         self._say(pid, "reading…", C.TEXT_DIM)
         QApplication.processEvents()
         try:
-            inst = self._registry.build(pid, values)
-            if hasattr(inst, "models"):
-                items, key = [(m, m) for m in inst.models()], "model"
-            elif hasattr(inst, "voices"):
-                items, key = list(inst.voices()), "voice_id"
-            else:
+            items, key = self._registry.list_options(pid, values)
+            if key is None:
                 self._say(pid, "Nothing to list for this one.", C.TEXT_DIM)
                 return
         except Exception as e:

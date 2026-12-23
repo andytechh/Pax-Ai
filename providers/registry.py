@@ -139,6 +139,32 @@ def build(provider_id: str, cfg: dict):
     configuration itself, so changing the model in the panel produces a new
     instance rather than silently reusing the old one.
     """
+    from memory.config_manager import free_only_ai_enabled
+    if free_only_ai_enabled():
+        from core.free_ai_policy import require_provider_config
+        require_provider_config(provider_id, cfg)
+    return _build(provider_id, cfg)
+
+
+def list_options(provider_id: str, cfg: dict, *, timeout: float = 8.0):
+    """List models/voices without issuing a completion or exposing a paid model."""
+    from memory.config_manager import free_only_ai_enabled
+    free_only = free_only_ai_enabled()
+    if free_only:
+        from core.free_ai_policy import require_provider_config, is_free_model
+        require_provider_config(provider_id, cfg, listing=True)
+    inst = _build(provider_id, cfg)
+    if hasattr(inst, "models"):
+        models = inst.models(timeout=timeout)
+        if free_only:
+            models = [m for m in models if is_free_model(provider_id, m)]
+        return [(m, m) for m in models], "model"
+    if hasattr(inst, "voices"):
+        return list(inst.voices()), "voice_id"
+    return [], None
+
+
+def _build(provider_id: str, cfg: dict):
     key = _fingerprint(provider_id, cfg)
     if key in _instances:
         return _instances[key]
