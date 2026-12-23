@@ -105,6 +105,7 @@ def save_api_keys(gemini_api_key: str) -> None:
 
     data = _read_for_write()
 
+    _clear_gemini_confirmation_on_key_change(data, gemini_api_key.strip())
     data["gemini_api_key"] = gemini_api_key.strip()
     if data["gemini_api_key"]:
         data.pop("local_only", None)     # a key given is a choice to use Gemini again
@@ -373,6 +374,8 @@ def _patch_config(**fields) -> None:
     handled instead of nine."""
     ensure_config_dir()
     data = _read_for_write()
+    if "gemini_api_key" in fields:
+        _clear_gemini_confirmation_on_key_change(data, fields["gemini_api_key"])
     data.update(fields)
     _write_config(data)
 
@@ -556,12 +559,31 @@ def gemini_free_tier_confirmed() -> bool:
     with billing disabled. API requests cannot reliably distinguish free-tier
     projects from billable projects, so the default is False.
     """
-    return bool(get_providers().get("gemini_free_tier_confirmed", False))
+    return get_providers().get("gemini_free_tier_confirmed") is True
+
+
+def _clear_gemini_confirmation_on_key_change(data: dict, key) -> None:
+    if str(data.get("gemini_api_key") or "").strip() != str(key or "").strip():
+        providers = data.get("providers")
+        if isinstance(providers, dict):
+            providers["gemini_free_tier_confirmed"] = False
+
+
+def gemini_request_allowed(key: str = "") -> bool:
+    """Reject malformed confirmation and keys other than the confirmed saved key."""
+    if not free_only_ai_enabled():
+        return True
+    data = load_api_keys()
+    providers = data.get("providers")
+    saved = str(data.get("gemini_api_key") or "").strip()
+    return (isinstance(providers, dict)
+            and providers.get("gemini_free_tier_confirmed") is True
+            and bool(saved) and (not key or key == saved))
 
 
 @_locked
 def save_gemini_free_tier_confirmed(confirmed: bool) -> None:
-    _patch_providers(gemini_free_tier_confirmed=bool(confirmed))
+    _patch_providers(gemini_free_tier_confirmed=(confirmed is True))
 
 
 def get_pipeline() -> dict:
@@ -715,7 +737,7 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
     if coding is not None:
         block["coding"] = str(coding or "").strip()
     if gemini_free_tier_confirmed is not None:
-        block["gemini_free_tier_confirmed"] = bool(gemini_free_tier_confirmed)
+        block["gemini_free_tier_confirmed"] = gemini_free_tier_confirmed is True
 
     data["providers"] = block
     _write_config(data)

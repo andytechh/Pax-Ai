@@ -876,8 +876,8 @@ def test_reasoning_is_not_read_aloud():
 
 
 def test_local_models_get_a_smaller_prompt():
-    from providers import registry, schema
-    from providers.llm_openai import CATALOG, _is_own_hardware, _int_or
+    from providers import schema
+    from providers.llm_openai import CATALOG, OpenAICompatLLM, _is_own_hardware, _int_or
 
     section("[12] Local models are given a tool budget")
 
@@ -885,19 +885,16 @@ def test_local_models_get_a_smaller_prompt():
     # people who picked a service AFTER it was added and nobody else. Measured
     # on an install configured before that: 20 tools and 18,039 characters on
     # every turn instead of 14 and 11,871 — most of a fourteen-second wait.
-    older = registry.build("openai_compat",
-                           {"base_url": "http://127.0.0.1:11434/v1", "model": "m"})
+    older = OpenAICompatLLM({"base_url": "http://127.0.0.1:11434/v1", "model": "m"})
     check("a config saved before the budget existed still gets it",
           older.caps["max_tools"] == 14, str(older.caps["max_tools"]))
 
-    hosted = registry.build("openai_compat",
-                            {"base_url": "https://api.groq.com/openai/v1",
+    hosted = OpenAICompatLLM({"base_url": "https://api.groq.com/openai/v1",
                              "model": "m"})
     check("a hosted endpoint is not limited",
           hosted.caps["max_tools"] is None, str(hosted.caps["max_tools"]))
 
-    chosen = registry.build("openai_compat",
-                            {"base_url": "http://127.0.0.1:11434/v1",
+    chosen = OpenAICompatLLM({"base_url": "http://127.0.0.1:11434/v1",
                              "model": "m", "max_tools": "40"})
     check("an explicit choice wins", chosen.caps["max_tools"] == 40)
 

@@ -2,7 +2,7 @@
 
 PAX's free-only model policy is enforced in application code, not merely in the
 settings UI. Hosted model calls are rejected unless the provider ID and model
-ID are on the explicit allowlist in `core/free_ai_policy.py`.
+ID are allowed in `core/free_ai_policy.py` and the URL matches the official provider endpoint. This also applies to background tasks, voice setup, and the provider TEST button. Model-list requests return only approved models.
 
 ## Supported hosted free routes
 
@@ -33,7 +33,7 @@ To use Gemini free quota, the owner must first ensure billing is disabled for
 the Google AI Studio / Google Cloud project used by the API key, then explicitly
 set `providers.gemini_free_tier_confirmed` to `true` in the existing
 `%LOCALAPPDATA%\\PAX\\config\\api_keys.json`. If uncertain, leave it
-false. The flag is an owner attestation, not an automated billing check.
+false. The flag is an owner attestation, not an automated billing check. Changing the Gemini key through PAX clears the attestation; confirm the new project separately. If editing the configuration manually, clear the flag yourself whenever the key changes.
 
 When Gemini is not confirmed, configure a free-only LLM in Engine & Providers.
 The voice pipeline additionally needs local Whisper STT and system/Piper TTS.
